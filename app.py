@@ -2,6 +2,8 @@ import streamlit as st
 import pandas as pd
 import plotly.express as px
 import numpy as np
+from fpdf import FPDF
+from io import BytesIO
 
 # -------------------------
 # PAGE CONFIG
@@ -23,8 +25,6 @@ def run_simulation(
     redemption_amount = post_market_aum * (redemption_rate / 100)
 
     cash_available = post_market_aum * (cash_buffer / 100)
-
-    # Only 70% of liquid assets assumed usable immediately
     liquid_available = post_market_aum * (liquid_assets / 100) * 0.7
 
     remaining_redemption = redemption_amount
@@ -62,6 +62,67 @@ def run_simulation(
         "stayer_penalty": stayer_penalty,
         "illiquid_ratio": illiquid_ratio,
     }
+
+# -------------------------
+# CLASSIFICATION FUNCTION
+# -------------------------
+def classify_fund(result):
+    if result["illiquid_used"] == 0:
+        return "Stable"
+    elif result["stayer_penalty"] < 1:
+        return "Watchlist"
+    else:
+        return "Fragile"
+
+# -------------------------
+# PDF GENERATION
+# -------------------------
+def build_pdf_bytes(summary_df, scenario_inputs, winner_text, interpretation_text):
+    pdf = FPDF()
+    pdf.set_auto_page_break(auto=True, margin=15)
+    pdf.add_page()
+
+    pdf.set_font("Helvetica", "B", 16)
+    pdf.cell(0, 10, "Crash Impact Engine - Stress Test Report", new_x="LMARGIN", new_y="NEXT")
+
+    pdf.ln(3)
+    pdf.set_font("Helvetica", "", 11)
+    pdf.cell(0, 8, "Scenario Inputs", new_x="LMARGIN", new_y="NEXT")
+
+    for k, v in scenario_inputs.items():
+        pdf.cell(0, 7, f"{k}: {v}", new_x="LMARGIN", new_y="NEXT")
+
+    pdf.ln(3)
+    pdf.set_font("Helvetica", "B", 12)
+    pdf.cell(0, 8, "Stress Verdict", new_x="LMARGIN", new_y="NEXT")
+
+    pdf.set_font("Helvetica", "", 11)
+    pdf.multi_cell(0, 7, winner_text)
+
+    pdf.ln(2)
+    pdf.set_font("Helvetica", "B", 12)
+    pdf.cell(0, 8, "Interpretation", new_x="LMARGIN", new_y="NEXT")
+
+    pdf.set_font("Helvetica", "", 11)
+    pdf.multi_cell(0, 7, interpretation_text)
+
+    pdf.ln(3)
+    pdf.set_font("Helvetica", "B", 12)
+    pdf.cell(0, 8, "Summary Table", new_x="LMARGIN", new_y="NEXT")
+
+    pdf.set_font("Helvetica", "B", 10)
+    pdf.cell(70, 8, "Metric", border=1)
+    pdf.cell(55, 8, "Fund A", border=1)
+    pdf.cell(55, 8, "Fund B", border=1, new_x="LMARGIN", new_y="NEXT")
+
+    pdf.set_font("Helvetica", "", 9)
+    for _, row in summary_df.iterrows():
+        pdf.cell(70, 8, str(row["Metric"])[:35], border=1)
+        pdf.cell(55, 8, str(row["Fund A"])[:25], border=1)
+        pdf.cell(55, 8, str(row["Fund B"])[:25], border=1, new_x="LMARGIN", new_y="NEXT")
+
+    pdf_bytes = bytes(pdf.output())
+    return pdf_bytes
 
 # -------------------------
 # TITLE
@@ -115,8 +176,11 @@ fund_b = run_simulation(
     impact_b
 )
 
+status_a = classify_fund(fund_a)
+status_b = classify_fund(fund_b)
+
 # -------------------------
-# TOP COMPARISON METRICS
+# HEADLINE METRICS
 # -------------------------
 st.subheader("Headline Comparison")
 
@@ -137,20 +201,139 @@ with col2:
     st.metric("Illiquid Sale", f"₹{fund_b['illiquid_used']:.2f}")
 
 # -------------------------
-# WHO HOLDS UP BETTER
+# WINNER SUMMARY
 # -------------------------
-st.subheader("Which Fund Holds Up Better?")
+st.subheader("Stress Verdict")
 
 if fund_a["stayer_penalty"] < fund_b["stayer_penalty"]:
-    st.success("Fund A is more resilient under this stress scenario.")
+    winner_text = "Fund A is more resilient under this scenario."
+    st.success(winner_text)
 elif fund_b["stayer_penalty"] < fund_a["stayer_penalty"]:
-    st.success("Fund B is more resilient under this stress scenario.")
+    winner_text = "Fund B is more resilient under this scenario."
+    st.success(winner_text)
 else:
-    st.info("Both funds are equally resilient under this scenario.")
+    winner_text = "Both funds are equally resilient under this scenario."
+    st.info(winner_text)
 
 # -------------------------
-# COMPARISON BAR CHART
+# STATUS BOXES
 # -------------------------
+status_col1, status_col2 = st.columns(2)
+
+with status_col1:
+    if status_a == "Stable":
+        st.success(f"Fund A status: {status_a}")
+    elif status_a == "Watchlist":
+        st.warning(f"Fund A status: {status_a}")
+    else:
+        st.error(f"Fund A status: {status_a}")
+
+with status_col2:
+    if status_b == "Stable":
+        st.success(f"Fund B status: {status_b}")
+    elif status_b == "Watchlist":
+        st.warning(f"Fund B status: {status_b}")
+    else:
+        st.error(f"Fund B status: {status_b}")
+
+# -------------------------
+# SUMMARY TABLE
+# -------------------------
+st.subheader("Stress Test Summary Table")
+
+summary_df = pd.DataFrame({
+    "Metric": [
+        "Post-Market AUM",
+        "Investor Outflows",
+        "Cash Used",
+        "Liquid Sold",
+        "Illiquid Sold",
+        "Liquidity Loss",
+        "Final AUM",
+        "Stayer Penalty (%)",
+        "Illiquid Dependency (%)",
+        "Status"
+    ],
+    "Fund A": [
+        round(fund_a["post_market_aum"], 2),
+        round(fund_a["redemption_amount"], 2),
+        round(fund_a["cash_used"], 2),
+        round(fund_a["liquid_used"], 2),
+        round(fund_a["illiquid_used"], 2),
+        round(fund_a["impact_loss"], 2),
+        round(fund_a["final_aum"], 2),
+        round(fund_a["stayer_penalty"], 2),
+        round(fund_a["illiquid_ratio"], 2),
+        status_a
+    ],
+    "Fund B": [
+        round(fund_b["post_market_aum"], 2),
+        round(fund_b["redemption_amount"], 2),
+        round(fund_b["cash_used"], 2),
+        round(fund_b["liquid_used"], 2),
+        round(fund_b["illiquid_used"], 2),
+        round(fund_b["impact_loss"], 2),
+        round(fund_b["final_aum"], 2),
+        round(fund_b["stayer_penalty"], 2),
+        round(fund_b["illiquid_ratio"], 2),
+        status_b
+    ]
+})
+
+st.dataframe(summary_df, use_container_width=True, hide_index=True)
+
+# -------------------------
+# EXPORTS
+# -------------------------
+st.subheader("Export Stress Test")
+
+scenario_inputs = {
+    "Initial AUM (₹)": initial_aum,
+    "Market Drop (%)": market_drop,
+    "Redemption Rate (%)": redemption_rate,
+    "Fund A Cash Buffer (%)": cash_a,
+    "Fund A Liquid Assets (%)": liquid_a,
+    "Fund A Illiquid Price Impact": impact_a,
+    "Fund B Cash Buffer (%)": cash_b,
+    "Fund B Liquid Assets (%)": liquid_b,
+    "Fund B Illiquid Price Impact": impact_b,
+}
+
+interpretation_text = (
+    f"Fund A has a stayer penalty of {fund_a['stayer_penalty']:.2f}% "
+    f"and illiquid dependency of {fund_a['illiquid_ratio']:.2f}%. "
+    f"Fund B has a stayer penalty of {fund_b['stayer_penalty']:.2f}% "
+    f"and illiquid dependency of {fund_b['illiquid_ratio']:.2f}%. "
+    f"Lower stayer penalty and illiquid dependency indicate stronger resilience."
+)
+
+export_df = summary_df.copy()
+csv_data = export_df.to_csv(index=False).encode("utf-8")
+pdf_data = build_pdf_bytes(export_df, scenario_inputs, winner_text, interpretation_text)
+
+export_col1, export_col2 = st.columns(2)
+
+with export_col1:
+    st.download_button(
+        label="Download CSV Report",
+        data=csv_data,
+        file_name="crash_impact_engine_report.csv",
+        mime="text/csv"
+    )
+
+with export_col2:
+    st.download_button(
+        label="Download PDF Report",
+        data=pdf_data,
+        file_name="crash_impact_engine_report.pdf",
+        mime="application/pdf"
+    )
+
+# -------------------------
+# COMPARISON CHART
+# -------------------------
+st.subheader("Fund A vs Fund B Comparison")
+
 comparison_df = pd.DataFrame({
     "Metric": [
         "Final AUM",
@@ -184,7 +367,7 @@ fig_compare = px.bar(
     y="Value",
     color="Fund",
     barmode="group",
-    title="Fund A vs Fund B Comparison"
+    title="Headline Metric Comparison"
 )
 
 st.plotly_chart(fig_compare, use_container_width=True)
@@ -240,7 +423,7 @@ fig_curve = px.line(
 st.plotly_chart(fig_curve, use_container_width=True)
 
 # -------------------------
-# ILQUID SALE CURVES
+# ILLIQUID SALE CURVES
 # -------------------------
 st.subheader("Sensitivity Comparison: Illiquid Sale vs Redemption Rate")
 
@@ -296,10 +479,11 @@ st.subheader("Interpretation")
 
 st.markdown(
     f"""
-    - **Fund A** stayer penalty: **{fund_a['stayer_penalty']:.2f}%**
-    - **Fund B** stayer penalty: **{fund_b['stayer_penalty']:.2f}%**
-    - **Fund A** illiquid dependency: **{fund_a['illiquid_ratio']:.2f}%**
-    - **Fund B** illiquid dependency: **{fund_b['illiquid_ratio']:.2f}%**
+    Under this scenario, **Fund A** has a stayer penalty of **{fund_a['stayer_penalty']:.2f}%** and illiquid dependency of **{fund_a['illiquid_ratio']:.2f}%**.
+
+    **Fund B** has a stayer penalty of **{fund_b['stayer_penalty']:.2f}%** and illiquid dependency of **{fund_b['illiquid_ratio']:.2f}%**.
+
+    The lower the stayer penalty and illiquid dependency, the better the fund holds up under liquidity stress.
     """
 )
 
